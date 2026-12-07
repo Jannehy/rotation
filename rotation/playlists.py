@@ -20,6 +20,7 @@ from .navidrome import Credentials, NavidromeUnavailable, Subsonic
 from .periods import Range
 from .stats import Stats
 from .store import PlaylistRule, PlaylistRules
+from .vault import CredentialVault
 
 # How many songs a period is worth. A week does not hold fifty favourites;
 # a month does, and a quarter or more deserves a proper hundred.
@@ -123,7 +124,8 @@ class PlaylistKeeper:
     """Writes the playlists, and comes back to them once a day."""
 
     def __init__(self, rules: PlaylistRules, stats: Stats, subsonic: Subsonic,
-                 tz: ZoneInfo, resolve, log=print):
+                 tz: ZoneInfo, resolve, log=print,
+                 vault: CredentialVault | None = None):
         self.rules = rules
         self.stats = stats
         self.subsonic = subsonic
@@ -132,22 +134,39 @@ class PlaylistKeeper:
         # owns that logic because "all" depends on the first play.
         self.resolve = resolve
         self.log = log
-        self._credentials: dict[str, Credentials] = {}
+        self.vault = vault
+        self._credentials: dict[str, Credentials] = vault.load() if vault else {}
         self._lock = threading.Lock()
 
     # -- credentials ------------------------------------------------------
     #
     # A nightly refresh needs to talk to Navidrome without anyone being
-    # logged in. The token the user signed in with is kept for exactly that,
-    # in memory only – it never reaches the database.
+    # logged in. The token the user signed in with is kept for exactly that:
+    # in memory, and sealed in the vault so a restart does not lose it.
 
     def remember(self, user_id: str, credentials: Credentials) -> None:
         with self._lock:
+            if self._credentials.get(user_id) == credentials:
+                return
             self._credentials[user_id] = credentials
+            self._seal()
+        # Whatever stood still while this sign-in was missing catches up now
+        # rather than a day later.
+        threading.Thread(target=self.catch_up, args=(user_id,),
+                         name="playlists-catch-up", daemon=True).start()
 
     def forget(self, user_id: str) -> None:
         with self._lock:
-            self._credentials.pop(user_id, None)
+            if self._credentials.pop(user_id, None) is not None:
+                self._seal()
+
+    def _seal(self) -> None:
+        if self.vault is None:
+            return
+        try:
+            self.vault.save(dict(self._credentials))
+        except OSError as exc:
+            self.log(f"playlists: could not store sign-ins – {exc}")
 
     def credentials(self, user_id: str) -> Credentials | None:
         with self._lock:
@@ -168,16 +187,50 @@ class PlaylistKeeper:
         ids = [track["id"] for track in tracks]
         name = display_name(rule.range_key, rule.size, rule.lang)
         try:
+            target = self.target(creds, rule)
             playlist_id = self.subsonic.write_playlist(
-                creds, name, ids, rule.playlist_id,
+                creds, name, ids, target,
                 display_comment(rule.range_key, rule.lang))
         except NavidromeUnavailable as exc:
             self.log(f"playlist: Navidrome unreachable – {exc}")
             return None
         if not playlist_id:
+            self.log(f"playlist {rule.id}: Navidrome refused the write")
             return None
         self.rules.mark(rule.id, playlist_id, len(ids))
         return len(ids)
+
+    def target(self, creds: Credentials, rule: PlaylistRule) -> str:
+        """The playlist to overwrite, or "" for a new one.
+
+        Usually the rule's own. When Navidrome no longer knows that id, every
+        write was refused and the playlist silently stood still - "Top 25 ·
+        7 days" from 13 September 2026 on. Then the one that is plainly this
+        rule's is taken over: the owner's, with Rotation's note and this
+        rule's name, and only if there is exactly one.
+        """
+        mine = self.subsonic.playlists(creds)
+        if mine is None:
+            return rule.playlist_id
+        if rule.playlist_id and any(p["id"] == rule.playlist_id for p in mine):
+            return rule.playlist_id
+        year = wrapped_year(rule.range_key)
+        names = {rule.name}
+        notes = set()
+        for lang in ("de", "en"):
+            names.add(display_name(rule.range_key, rule.size, lang))
+            notes.add(display_comment(rule.range_key, lang))
+        found = [p for p in mine
+                 if p.get("owner") == creds.user_name and p.get("comment") in notes
+                 and (p.get("name") in names
+                      or (year is None and (p.get("name") or "").startswith(f"{PREFIX} · Top {rule.size} · ")
+                          and (p.get("name") or "").removeprefix(f"{PREFIX} · Top {rule.size} · ")
+                          in {PERIODS[lang].get(rule.range_key) for lang in PERIODS}))]
+        if len(found) == 1:
+            self.log(f"playlist {rule.id}: {rule.playlist_id or '–'} is gone, "
+                     f"taking over {found[0]['id']} ({found[0]['name']})")
+            return found[0]["id"]
+        return ""
 
     def refresh_all(self) -> None:
         for rule in self.rules.all():
@@ -195,12 +248,31 @@ class PlaylistKeeper:
             if count is not None:
                 self.log(f"playlist {rule.id}: {count} tracks")
 
-    def start(self, every_seconds: int = 24 * 3600) -> None:
-        """A daily pass, in the background, for as long as Rotation runs."""
+    def catch_up(self, user_id: str, older_than: int = 20 * 3600) -> None:
+        """Rewrites this user's playlists that missed their daily pass."""
+        due = time.time() - older_than
+        for rule in self.rules.all():
+            if rule.user_id != user_id or is_wrapped(rule.range_key) or rule.updated_at > due:
+                continue
+            try:
+                count = self.refresh(rule)
+            except Exception as exc:                       # noqa: BLE001
+                self.log(f"playlist {rule.id}: {exc}")
+                continue
+            if count is not None:
+                self.log(f"playlist {rule.id}: {count} tracks (caught up)")
+
+    def start(self, every_seconds: int = 24 * 3600, first_after: int = 300) -> None:
+        """A daily pass, in the background, for as long as Rotation runs.
+
+        The first one comes a few minutes after the start: waiting a full day
+        meant a server restarted more often than daily never got there.
+        """
         def loop() -> None:
+            time.sleep(first_after)
             while True:
-                time.sleep(every_seconds)
                 self.refresh_all()
+                time.sleep(every_seconds)
 
         thread = threading.Thread(target=loop, name="playlists", daemon=True)
         thread.start()

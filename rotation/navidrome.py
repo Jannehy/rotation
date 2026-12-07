@@ -180,11 +180,18 @@ class Subsonic:
             raise NavidromeUnavailable("Navidrome returned no JSON") from exc
         return payload.get("status") == "ok"
 
-    def playlists(self, credentials: Credentials) -> list[dict]:
-        """The playlists this user can see, id and name only."""
+    def playlists(self, credentials: Credentials) -> list[dict] | None:
+        """The playlists this user can see: id, name, owner and note.
+
+        None when Navidrome did not answer with a list, so a caller can tell
+        "no playlists" from "could not ask".
+        """
         payload = self._call(credentials, "getPlaylists.view")
-        entries = (payload or {}).get("playlists", {}).get("playlist", [])
-        return [{"id": p.get("id"), "name": p.get("name")} for p in entries]
+        if payload is None:
+            return None
+        entries = payload.get("playlists", {}).get("playlist", [])
+        return [{"id": p.get("id"), "name": p.get("name"), "owner": p.get("owner"),
+                 "comment": p.get("comment") or ""} for p in entries]
 
     def write_playlist(self, credentials: Credentials, name: str,
                        track_ids: list[str], playlist_id: str = "",

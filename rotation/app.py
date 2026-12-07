@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import secrets
 import threading
 import time
@@ -15,6 +16,7 @@ from . import __version__, config, periods, playlists, wrapped
 from .navidrome import Credentials, Database, NavidromeUnavailable, Subsonic
 from .stats import Stats
 from .store import PlaylistRules, Store
+from .vault import CredentialVault
 
 SESSION_DAYS = 30
 ART_CACHE_SIZE = 256
@@ -56,6 +58,9 @@ def create_app() -> Flask:
     cfg = config.load()
     app = Flask(__name__, static_folder="../static", template_folder="../templates")
     app.secret_key = cfg.secret_key
+    # The playlist pass reports through this logger; at Flask's default level
+    # its lines never reached the log, a failing write included.
+    app.logger.setLevel(logging.INFO)
     app.permanent_session_lifetime = timedelta(days=SESSION_DAYS)
     app.config.update(SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_HTTPONLY=True)
 
@@ -99,7 +104,8 @@ def create_app() -> Flask:
     keeper = playlists.PlaylistKeeper(
         rules, stats, subsonic, cfg.timezone,
         resolve=lambda user_id, key: range_for(user_id, key),
-        log=app.logger.info)
+        log=app.logger.info,
+        vault=CredentialVault(cfg.data_dir / "playlist-sign-ins.json", cfg.secret_key))
     keeper.start()
 
     def describe(user_id: str) -> dict:
