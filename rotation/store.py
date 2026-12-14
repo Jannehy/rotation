@@ -50,6 +50,10 @@ CREATE TABLE IF NOT EXISTS playlist_rule (
     updated_at  INTEGER NOT NULL DEFAULT 0,
     tracks      INTEGER NOT NULL DEFAULT 0,
     lang        TEXT NOT NULL DEFAULT 'en',
+    -- The picture Rotation gave the playlist: Navidrome's hash of it, and
+    -- what is drawn on it (the drawing's version and the name).
+    cover_hash  TEXT NOT NULL DEFAULT '',
+    cover_key   TEXT NOT NULL DEFAULT '',
     UNIQUE (user_id, range_key)
 );
 """
@@ -87,6 +91,10 @@ class Store:
         if columns and "lang" not in columns:
             conn.execute("ALTER TABLE playlist_rule ADD COLUMN "
                          "lang TEXT NOT NULL DEFAULT 'en'")
+        for column in ("cover_hash", "cover_key"):
+            if columns and column not in columns:
+                conn.execute(f"ALTER TABLE playlist_rule ADD COLUMN "
+                             f"{column} TEXT NOT NULL DEFAULT ''")
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -305,6 +313,8 @@ class PlaylistRule:
     updated_at: int
     tracks: int
     lang: str
+    cover_hash: str = ""
+    cover_key: str = ""
 
 
 def _rule(row) -> PlaylistRule:
@@ -312,7 +322,8 @@ def _rule(row) -> PlaylistRule:
         id=row["id"], user_id=row["user_id"], range_key=row["range_key"],
         size=row["size"], playlist_id=row["playlist_id"], name=row["name"],
         created_at=row["created_at"], updated_at=row["updated_at"],
-        tracks=row["tracks"], lang=row["lang"])
+        tracks=row["tracks"], lang=row["lang"],
+        cover_hash=row["cover_hash"], cover_key=row["cover_key"])
 
 
 class PlaylistRules:
@@ -346,6 +357,12 @@ class PlaylistRules:
                 "UPDATE playlist_rule SET playlist_id = ?, tracks = ?, updated_at = ? "
                 "WHERE id = ?",
                 (playlist_id, tracks, int(time.time()), rule_id))
+
+    def cover(self, rule_id: int, cover_hash: str, cover_key: str) -> None:
+        with self._store._connect() as conn:
+            conn.execute(
+                "UPDATE playlist_rule SET cover_hash = ?, cover_key = ? WHERE id = ?",
+                (cover_hash, cover_key, rule_id))
 
     def forget(self, user_id: str, range_key: str) -> None:
         with self._store._connect() as conn:

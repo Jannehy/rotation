@@ -129,10 +129,31 @@ The playlist's comment says so in as many words, so nobody edits it by hand and
 wonders where their changes went. Deleting the rule in Rotation deletes the
 playlist in Navidrome.
 
-The refresh needs your Navidrome credentials, which Rotation only has while you
-are signed in. It keeps them in memory for as long as the process runs and
-writes them nowhere — so after a restart, the first sign-in re-arms the daily
-refresh.
+The refresh needs your Navidrome credentials, which Rotation gets when you sign
+in. It keeps the sign-in token — never the password — in memory and, encrypted
+with the server's secret key, in its data folder, so the daily refresh carries
+on after a restart.
+
+### Covers
+
+Since 0.9 every playlist Rotation keeps has a cover of its own instead of
+Navidrome's collage of album covers: *Top* over the number of tracks, the
+period top left, each period in its own colours. The year's playlist shows
+*Top Songs* over the year.
+
+<p align="center">
+  <img src="docs/screenshots/03-covers.jpg" width="100%" alt="The covers Rotation draws for its playlists">
+</p>
+
+Only Navidrome's own API takes a playlist picture, and it asks for a sign-in
+with the password — which Rotation never stores. So the covers are set when you
+sign in to Rotation: that sign-in also opens a session with Navidrome, held in
+memory only, and Rotation uses it to give your playlists their covers — the
+ones you have, and any you create for as long as Rotation keeps running. After
+a restart, a new playlist gets its cover with your next sign-in.
+
+Upload a picture of your own for a playlist in Navidrome and Rotation leaves it
+alone.
 
 ### The year as a playlist
 
@@ -162,8 +183,8 @@ python tools/make_demo.py     # regenerates it, seeded and reproducible
 
 - **Navidrome 0.55** or newer, with its data directory readable
 - **Python 3.11** or newer (the image is on 3.12)
-- Nothing else: three dependencies, no database server, no build step for the
-  frontend
+- Nothing else: a handful of Python packages, no database server, no build
+  step for the frontend
 
 ## Licence
 

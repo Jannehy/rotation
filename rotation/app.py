@@ -163,6 +163,9 @@ def create_app() -> Flask:
         # The nightly refresh needs to reach Navidrome without anyone being
         # logged in; the token stays in memory, never in a file.
         keeper.remember(user.id, creds)
+        # The covers of this person's playlists need Navidrome's own API,
+        # and that needs the password - here, now, and nowhere after.
+        keeper.signed_in(user.id, user.user_name, password)
         store.touch(user.id, user.user_name, user.name)
         session.permanent = True
         session["sid"] = sid

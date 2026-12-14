@@ -8,6 +8,11 @@ client, and its contents move with the listening.
 The playlist lives in Navidrome, written through the Subsonic API with the
 user's own credentials. Rotation stores nothing but the rule, so removing it
 leaves the playlist behind as an ordinary one.
+
+Each playlist also gets a cover that says what it is (covers.py). Only
+Navidrome's own API takes a picture, and that wants a sign-in with the
+password - so the covers are given when somebody signs in, and to playlists
+made afterwards for as long as that session lasts.
 """
 
 from __future__ import annotations
@@ -16,7 +21,7 @@ import threading
 import time
 from zoneinfo import ZoneInfo
 
-from .navidrome import Credentials, NavidromeUnavailable, Subsonic
+from .navidrome import Credentials, NativeSession, NavidromeUnavailable, Subsonic
 from .periods import Range
 from .stats import Stats
 from .store import PlaylistRule, PlaylistRules
@@ -123,6 +128,9 @@ def comment_for(lang: str = "en") -> str:
 class PlaylistKeeper:
     """Writes the playlists, and comes back to them once a day."""
 
+    # How often a session for pictures is renewed between two daily passes.
+    KEEP_SECONDS = 6 * 3600
+
     def __init__(self, rules: PlaylistRules, stats: Stats, subsonic: Subsonic,
                  tz: ZoneInfo, resolve, log=print,
                  vault: CredentialVault | None = None):
@@ -136,6 +144,8 @@ class PlaylistKeeper:
         self.log = log
         self.vault = vault
         self._credentials: dict[str, Credentials] = vault.load() if vault else {}
+        # Sessions with Navidrome's own API, for the covers. In memory only.
+        self._sessions: dict[str, NativeSession] = {}
         self._lock = threading.Lock()
 
     # -- credentials ------------------------------------------------------
@@ -157,6 +167,7 @@ class PlaylistKeeper:
 
     def forget(self, user_id: str) -> None:
         with self._lock:
+            self._sessions.pop(user_id, None)
             if self._credentials.pop(user_id, None) is not None:
                 self._seal()
 
@@ -198,7 +209,112 @@ class PlaylistKeeper:
             self.log(f"playlist {rule.id}: Navidrome refused the write")
             return None
         self.rules.mark(rule.id, playlist_id, len(ids))
+        # Its cover, if a session allows: new, or the name on it has changed.
+        self.cover_soon(rule.user_id, rule.id)
         return len(ids)
+
+    # -- covers -----------------------------------------------------------
+
+    def signed_in(self, user_id: str, user_name: str, password: str) -> None:
+        """Somebody signed in: the one moment the password is here.
+
+        It buys a session with Navidrome's own API, which is what a playlist
+        picture needs, and is then let go of - never stored, like before.
+        Runs beside the sign-in, which does not wait for it.
+        """
+        def work() -> None:
+            session = NativeSession.sign_in(
+                self.subsonic.base_url, user_name, password,
+                verify_tls=self.subsonic.verify_tls, timeout=self.subsonic.timeout)
+            if session is None:
+                return
+            with self._lock:
+                self._sessions[user_id] = session
+            self.give_covers(user_id)
+
+        threading.Thread(target=work, name="playlist-covers", daemon=True).start()
+
+    def cover_soon(self, user_id: str, rule_id: int) -> None:
+        with self._lock:
+            if user_id not in self._sessions:
+                return
+
+        def work() -> None:
+            rule = next((r for r in self.rules.of(user_id) if r.id == rule_id), None)
+            if rule is not None:
+                self.give_cover(rule)
+
+        threading.Thread(target=work, name="playlist-cover", daemon=True).start()
+
+    def give_covers(self, user_id: str) -> None:
+        for rule in self.rules.of(user_id):
+            try:
+                self.give_cover(rule)
+            except Exception as exc:                       # noqa: BLE001
+                self.log(f"playlist {rule.id}: cover failed – {exc}")
+
+    def give_cover(self, rule: PlaylistRule) -> bool:
+        """Draws the playlist's cover and hands it to Navidrome.
+
+        A picture somebody uploaded themselves stays: ours is known by the
+        hash Navidrome gave it, and only a playlist without a picture or
+        still carrying ours gets one - and that only when what is drawn on
+        it (the name, the drawing's version) has changed.
+        """
+        with self._lock:
+            session = self._sessions.get(rule.user_id)
+        if session is None or not rule.playlist_id:
+            return False
+        found = session.playlist(rule.playlist_id)
+        if found is None:
+            self._drop_dead(rule.user_id, session)
+            return False
+        from . import covers
+        name = display_name(rule.range_key, rule.size, rule.lang)
+        key = f"{covers.DESIGN}|{name}"
+        before = found.get("imageHash") or ""
+        if found.get("uploadedImage"):
+            if not rule.cover_hash or before != rule.cover_hash:
+                return False                       # somebody's own
+            if rule.cover_key == key:
+                return True
+        year = wrapped_year(rule.range_key)
+        if year:
+            image = covers.year(year, language(rule.lang))
+        else:
+            label = PERIODS[language(rule.lang)].get(rule.range_key, rule.range_key)
+            image = covers.chart(rule.size, rule.range_key, label)
+        if not session.set_image(rule.playlist_id, covers.jpeg(image)):
+            self._drop_dead(rule.user_id, session)
+            self.log(f"playlist {rule.id}: Navidrome did not take the cover")
+            return False
+        # Navidrome measures the picture a moment after taking it.
+        after = ""
+        for _ in range(8):
+            now = session.playlist(rule.playlist_id) or {}
+            after = now.get("imageHash") or ""
+            if now.get("uploadedImage") and after and after != before:
+                break
+            time.sleep(1)
+        if not after:
+            return False
+        self.rules.cover(rule.id, after, key)
+        self.log(f"playlist {rule.id}: cover set")
+        return True
+
+    def keep_sessions(self) -> None:
+        with self._lock:
+            sessions = dict(self._sessions)
+        for user_id, session in sessions.items():
+            session.touch()
+            self._drop_dead(user_id, session)
+
+    def _drop_dead(self, user_id: str, session: NativeSession) -> None:
+        if session.alive:
+            return
+        with self._lock:
+            if self._sessions.get(user_id) is session:
+                del self._sessions[user_id]
 
     def target(self, creds: Credentials, rule: PlaylistRule) -> str:
         """The playlist to overwrite, or "" for a new one.
@@ -270,9 +386,12 @@ class PlaylistKeeper:
         """
         def loop() -> None:
             time.sleep(first_after)
+            naps = max(round(every_seconds / self.KEEP_SECONDS), 1)
             while True:
                 self.refresh_all()
-                time.sleep(every_seconds)
+                for _ in range(naps):
+                    time.sleep(every_seconds / naps)
+                    self.keep_sessions()
 
         thread = threading.Thread(target=loop, name="playlists", daemon=True)
         thread.start()

@@ -1,4 +1,5 @@
-"""Everything that talks to Navidrome: its database and its Subsonic API.
+"""Everything that talks to Navidrome: its database, its Subsonic API and,
+for playlist pictures only, its own API.
 
 The database is opened **read-only**. Rotation never writes to it – it is
 Navidrome's data, and a second writer on a live SQLite file is a good way to
@@ -291,3 +292,80 @@ class Subsonic:
         if response.status_code != 200 or content_type.startswith("application/json"):
             return None
         return response.content, content_type or "image/jpeg"
+
+
+class NativeSession:
+    """A sign-in to Navidrome's own API, for the one thing the Subsonic API
+    cannot do: give a playlist a picture.
+
+    That API wants the password, and Rotation has it only in the moment
+    somebody signs in. The session Navidrome hands back then is kept here,
+    in memory and never in a file, and renewed with every answer for as long
+    as Navidrome offers to. Once it has run out it is simply gone, and the
+    next sign-in brings a new one.
+    """
+
+    HEADER = "x-nd-authorization"
+
+    def __init__(self, base_url: str, token: str, verify_tls: bool = True,
+                 timeout: float = 8.0):
+        self.base_url = base_url.rstrip("/")
+        self.token = token
+        self.verify_tls = verify_tls
+        self.timeout = timeout
+
+    @classmethod
+    def sign_in(cls, base_url: str, user_name: str, password: str,
+                verify_tls: bool = True, timeout: float = 8.0) -> "NativeSession | None":
+        try:
+            response = requests.post(
+                f"{base_url.rstrip('/')}/auth/login",
+                json={"username": user_name, "password": password},
+                timeout=timeout, verify=verify_tls)
+            token = response.json().get("token") if response.ok else None
+        except (requests.RequestException, ValueError, AttributeError):
+            return None
+        return cls(base_url, token, verify_tls, timeout) if token else None
+
+    @property
+    def alive(self) -> bool:
+        return bool(self.token)
+
+    def _send(self, method: str, path: str, **kwargs) -> requests.Response | None:
+        if not self.token:
+            return None
+        try:
+            response = requests.request(
+                method, f"{self.base_url}{path}",
+                headers={self.HEADER: f"Bearer {self.token}"},
+                timeout=kwargs.pop("timeout", self.timeout),
+                verify=self.verify_tls, **kwargs)
+        except requests.RequestException:
+            return None
+        if response.status_code == 401:
+            self.token = ""
+            return None
+        renewed = response.headers.get(self.HEADER)
+        if renewed:
+            self.token = renewed
+        return response if response.ok else None
+
+    def touch(self) -> bool:
+        """Asks for next to nothing, so the session is renewed."""
+        self._send("GET", "/api/playlist", params={"_start": 0, "_end": 1})
+        return self.alive
+
+    def playlist(self, playlist_id: str) -> dict | None:
+        response = self._send("GET", f"/api/playlist/{playlist_id}")
+        try:
+            found = response.json() if response is not None else None
+        except ValueError:
+            return None
+        return found if isinstance(found, dict) else None
+
+    def set_image(self, playlist_id: str, jpeg: bytes) -> bool:
+        response = self._send(
+            "POST", f"/api/playlist/{playlist_id}/image",
+            files={"image": ("cover.jpg", jpeg, "image/jpeg")},
+            timeout=self.timeout * 4)
+        return response is not None
