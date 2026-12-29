@@ -41,6 +41,9 @@ def build(stats: Stats, user_id: str, year: int, tz: ZoneInfo) -> dict:
     # ids, not about display names, so it is answered here.
     artist_track = (stats.top_track_for_artist(user_id, rng, artists[0]["id"])
                     if artists else None)
+    heard = [t["id"] for t in (tracks[0] if tracks else None, artist_track) if t]
+    album_track = (stats.top_track_for_album(user_id, rng, albums[0]["id"], heard)
+                   if albums else None)
     genre_track = (stats.top_track_for_genre(user_id, rng, genres[0]["name"])
                    if genres else None)
 
@@ -59,6 +62,7 @@ def build(stats: Stats, user_id: str, year: int, tz: ZoneInfo) -> dict:
         "streak": _streak_within(stats, user_id, rng),
         "devotion": devotion,
         "artist_track": artist_track,
+        "album_track": album_track,
         "genre_track": genre_track,
         "previous": previous,
         "has_data": summary["plays"] > 0,

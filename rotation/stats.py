@@ -357,6 +357,26 @@ class Stats:
         )
         return self._track_brief(row)
 
+    def top_track_for_album(self, user_id: str, rng: Range, album_key: str,
+                            besides: list[str]) -> dict | None:
+        """The track of this album the user played most in the period.
+
+        The tracks in `besides` come last: other cards of the story play
+        them already."""
+        marks = ", ".join("?" for _ in besides) or "''"
+        row = self._one(
+            f"""
+            SELECT mf.id, mf.title, mf.artist, mf.album_id, COUNT(*) AS plays
+            {PLAYS}
+              AND COALESCE(NULLIF(mf.album_id, ''), mf.album) = ?
+            GROUP BY mf.id
+            ORDER BY mf.id IN ({marks}), plays DESC
+            LIMIT 1
+            """,
+            (*self._args(user_id, rng), album_key, *besides),
+        )
+        return self._track_brief(row)
+
     def top_track_for_genre(self, user_id: str, rng: Range,
                             genre: str) -> dict | None:
         """The track of this genre the user played most in the period."""

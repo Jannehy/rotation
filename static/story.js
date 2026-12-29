@@ -1,6 +1,6 @@
 /* ── The year as a story ────────────────────────────────────────
    Full screen, one card at a time, running by itself. Hold to pause,
-   tap left or right to step. Two of the cards ask before they tell:
+   tap left or right to step. Three of the cards ask before they tell:
    the numbers land differently when you have just guessed at them.
 
    Everything here comes from the recap the page already loaded – no
@@ -27,17 +27,20 @@ Object.assign(STRINGS.de, {
   "wrapped.playlist.again": "Neu schreiben",
   "season.notify.body": "Dein Jahr in Musik wartet auf dich.",
   "story.intro": "Dein Jahr in Musik",
-  "story.intro.sub": "Zwölf Monate, ein paar Zahlen und zwei Fragen.",
+  "story.intro.sub": "Zwölf Monate, deine Zahlen und ein paar Fragen.",
   "story.minutes": "So lange hast du zugehört",
   "story.minutes.sub": "%s Wiedergaben an %s Tagen",
   "story.quiz.artist": "Wer war dein Künstler des Jahres?",
   "story.quiz.plays": "Wie oft lief dein Lieblingssong?",
+  "story.quiz.album": "Was war dein Album des Jahres?",
   "story.right": "Richtig!",
   "story.wrong": "Knapp daneben.",
   "story.artists": "Deine Top-Künstler",
   "story.tracks": "Deine Top-Songs",
+  "story.albums": "Deine Top-Alben",
   "story.artist.one": "Dein Künstler des Jahres",
   "story.track.one": "Dein Song des Jahres",
+  "story.album.one": "Dein Album des Jahres",
   "story.devotion": "%s % von allem, was du gehört hast",
   "story.genre": "Dein Genre",
   "story.hour": "Deine Stunde",
@@ -73,17 +76,20 @@ Object.assign(STRINGS.en, {
   "wrapped.playlist.again": "Write it again",
   "season.notify.body": "Your year in music is waiting.",
   "story.intro": "Your year in music",
-  "story.intro.sub": "Twelve months, a few numbers and two questions.",
+  "story.intro.sub": "Twelve months, your numbers and a few questions.",
   "story.minutes": "That is how long you listened",
   "story.minutes.sub": "%s plays on %s days",
   "story.quiz.artist": "Who was your artist of the year?",
   "story.quiz.plays": "How often did your favourite song play?",
+  "story.quiz.album": "What was your album of the year?",
   "story.right": "Right!",
   "story.wrong": "Not quite.",
   "story.artists": "Your top artists",
   "story.tracks": "Your top tracks",
+  "story.albums": "Your top albums",
   "story.artist.one": "Your artist of the year",
   "story.track.one": "Your track of the year",
+  "story.album.one": "Your album of the year",
   "story.devotion": "%s % of everything you played",
   "story.genre": "Your genre",
   "story.hour": "Your hour",
@@ -129,6 +135,7 @@ function storyCards(data) {
   const cards = [];
   const artists = data.artists || [];
   const tracks = data.tracks || [];
+  const albums = data.albums || [];
 
   cards.push({
     music: openingTrack(data),
@@ -211,6 +218,37 @@ function storyCards(data) {
     cards.push({
       build: () => listCard(t("story.tracks"), tracks.slice(0, 5),
         (x) => x.title, (x) => x.artist, false),
+    });
+  }
+
+  const album = albums[0];
+  const others = album
+    ? [...new Set(albums.map((a) => a.name))].filter((name) => name !== album.name)
+    : [];
+  if (others.length >= 3) {
+    cards.push(quizCard({
+      question: t("story.quiz.album"),
+      right: album.name,
+      options: pickDecoys(others, 3),
+    }));
+    cards.push({
+      music: data.album_track?.id,
+      build: () => {
+        const box = el("div", "st-body st-centre");
+        box.appendChild(cover(album.art, album.name));
+        box.appendChild(el("div", "st-kicker", t("story.album.one")));
+        box.appendChild(el("h2", "st-title", album.name));
+        box.appendChild(el("p", "st-sub", [album.artist,
+          `${num(album.plays)} ${t("unit.plays")}`].filter(Boolean).join(" · ")));
+        return box;
+      },
+    });
+  }
+
+  if (albums.length) {
+    cards.push({
+      build: () => listCard(t("story.albums"), albums.slice(0, 5),
+        (a) => a.name, (a) => a.artist || "", false),
     });
   }
 
@@ -456,7 +494,8 @@ function pickDecoys(names, count) {
 /** The song for the opening card: not the winner, and not its artist's. */
 function openingTrack(data) {
   const tracks = data.tracks || [];
-  const banned = new Set([tracks[0]?.id, data.artist_track?.id].filter(Boolean));
+  const banned = new Set([tracks[0]?.id, data.artist_track?.id, data.album_track?.id]
+    .filter(Boolean));
   const rest = tracks.filter((track) => !banned.has(track.id));
   if (!rest.length) return tracks[0]?.id;
   return rest[Math.floor(Math.random() * rest.length)].id;
