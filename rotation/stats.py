@@ -42,9 +42,15 @@ def _is_portrait(url: str | None) -> bool:
 
 
 def _seconds(value) -> int:
-    """Navidrome writes its timestamps as ISO text; we want plain seconds."""
+    """One of Navidrome's timestamps as plain seconds.
+
+    They were ISO text until 0.64; 0.65 turned the columns into milliseconds
+    since 1970. Scrobbles have always been in seconds and do not come here.
+    """
     if not value:
         return 0
+    if isinstance(value, (int, float)):
+        return int(value / 1000)
     try:
         moment = datetime.fromisoformat(str(value))
     except ValueError:
